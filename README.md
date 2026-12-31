@@ -1,22 +1,32 @@
 # BRAVIA Remote — Native Android App (Kotlin + Jetpack Compose)
 
-A standalone Android app that controls your Sony BRAVIA / Google TV directly over Wi-Fi using the **Android TV Remote v2** protocol — **no laptop, no ADB, and zero third-party protobuf/TLS libraries**.
+A standalone Android app that controls your Sony BRAVIA / Google TV directly over Wi-Fi using **Android TV Remote v2**, **Sony BRAVIA IP Control (IRCC)**, **Chromecast Cast V2**, and **Wake-on-LAN** — **no laptop server, no ADB, and zero third-party protobuf/TLS libraries**.
 
 ## Features
-- **One-time pairing** (6-char hex code shown on TV; RSA-2048 client cert stored in **AndroidKeyStore**)
-- **Auto TV discovery** via `NsdManager` (`_androidtvremote2._tcp.`)
-- **Native microphone voice streaming** using `AudioRecord` (`8 kHz`, 16-bit signed LE mono PCM) with live RMS level bar
-- **Physical phone volume buttons** control TV Volume Up/Down (toggleable in Settings)
-- **Full remote layout:** Power, Input, Settings, Mic (tap = Assistant, hold = speak), YouTube/Netflix/Prime/JioHotstar/SonyLIV/Spotify shortcuts, Circular D-Pad + OK, Back/Home/Menu/TV Guide, Volume & Channel rockers, Mute/Info/CC, Media transport, Color buttons, Keyboard typing dialog, and Number Pad + HDMI 1–4
-- **Live TV state:** power, volume/mute, active foreground app name, and TV model
+- **3-tab consumer UI:** **Remote**, **Media**, and **Apps** with a persistent thumb-reachable **Back** button and **6 live accent theme colors** (Blue, Red, Green, Violet, Amber, Cyan).
+- **One-time pairing** (6-char hex code shown on TV; software RSA-2048 self-signed X.509 v3 cert over TLSv1.2 persisted in `filesDir`).
+- **Auto TV discovery** via `NsdManager` (`_androidtvremote2._tcp.`).
+- **Native 8 kHz voice streaming** (`AudioRecord`, 16-bit LE mono PCM, non-clipping streaming AGC, 16 KB chunks).
+- **Proper media control deck:** live Cast V2 Now Playing card with interactive **seek bar** & **direct volume slider**, plus **accelerated long-press scrubbing** (auto-uses `DPAD_RIGHT`/`DPAD_LEFT` for streaming apps like YouTube/Netflix/Prime/JioHotstar/SonyLIV and `MEDIA_FAST_FORWARD`/`MEDIA_REWIND` for Spotify/VLC/Plex/Kodi).
+- **Sony IRCC (`/sony/ircc`):** exact **Input**, **HDMI 1–4**, **Live TV**, **Settings / Action Menu**, **Sleep**, and active content info via Pre-Shared Key (PSK).
+- **Physical phone volume buttons** control TV Volume Up/Down (toggleable in Settings) + optional haptic feedback.
+- **Native Android built-in keyboard** for live TV text input (corrected `RemoteImeBatchEdit` counters).
+- **Wake-on-LAN** magic packet to wake the TV from deep standby.
 
-## How to Build & Install
-1. Open `/home/ashish/Ashish/bravia_remote_android` in **Android Studio** (Ladybug / 2024.2 or newer).
-2. Let Gradle sync (it downloads AndroidX/Compose dependencies automatically).
-3. Connect your Android phone via USB (with USB debugging on) or build **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-4. Open the app on your phone:
-   - Tap the **discovery icon** (top right) to auto-find your TV (defaults to `192.168.1.3`).
-   - Tap **Pair TV**, enter the 6-character hex code displayed on your TV screen, and tap **Confirm**.
-   - Hold the **Mic** button to speak (grant microphone permission when prompted).
+## Build with CLI
+```bash
+export JAVA_HOME=/home/ashish/Android/jdk
+export ANDROID_HOME=/home/ashish/Android/Sdk
+cd /home/ashish/Ashish/bravia_remote_android
+/home/ashish/Android/gradle/bin/gradle assembleDebug
+```
+Output: `app/build/outputs/apk/debug/app-debug.apk`
 
-*(Note: Android SDK and Gradle are not installed on this machine, so the APK build must be run in Android Studio or a machine with the Android SDK.)*
+*(You can also open this folder directly in Android Studio.)*
+
+## First-Time Setup
+1. Open the app and tap **Pair TV** (or **Find TVs on Wi-Fi**), then enter the 6-character code displayed on your TV.
+2. *(Optional, for Sony Input / HDMI 1–4 / Settings / Sleep):* On your TV, enable **Settings → Network & Internet → Home network → IP control** (`Normal and Pre-Shared Key`), then enter the same PSK in the app's **Settings** icon.
+
+## License
+Released under the [MIT License](LICENSE).
