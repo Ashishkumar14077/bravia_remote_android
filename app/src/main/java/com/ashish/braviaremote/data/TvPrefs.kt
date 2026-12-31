@@ -36,4 +36,8 @@ class TvPrefs(context: Context) {
     var showDiagnostics: Boolean
         get() = prefs.getBoolean("show_diagnostics", false)
         set(value) = prefs.edit().putBoolean("show_diagnostics", value).apply()
+
+    var accentTheme: String
+        get() = prefs.getString("accent_theme", "blue") ?: "blue"
+        set(value) = prefs.edit().putString("accent_theme", value).apply()
 }

@@ -60,6 +60,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val _tvMac = MutableStateFlow(prefs.tvMac)
     val tvMac: StateFlow<String> = _tvMac.asStateFlow()
 
+    private val _accentTheme = MutableStateFlow(AccentTheme.fromId(prefs.accentTheme))
+    val accentTheme: StateFlow<AccentTheme> = _accentTheme.asStateFlow()
+
     private val _castMedia = MutableStateFlow(CastMediaState())
     val castMedia: StateFlow<CastMediaState> = _castMedia.asStateFlow()
 
@@ -67,6 +70,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val sonyContent: StateFlow<String?> = _sonyContent.asStateFlow()
 
     private var mediaPollJob: Job? = null
+    private var scrubJob: Job? = null
 
     @Volatile
     private var voiceHoldWanted: Boolean = false
@@ -99,6 +103,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     init {
+        BraviaColors.applyTheme(_accentTheme.value)
         client.start()
         startMediaPolling()
     }
@@ -167,6 +172,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun setTvMac(mac: String) {
         prefs.tvMac = mac
         _tvMac.value = mac.trim()
+    }
+
+    fun setAccentTheme(theme: AccentTheme) {
+        prefs.accentTheme = theme.id
+        _accentTheme.value = theme
+        BraviaColors.applyTheme(theme)
     }
 
     fun wakeTv() {
@@ -263,8 +274,73 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val target = (cast.currentTime + deltaSeconds).coerceIn(0.0, cast.duration)
             mediaSeekTo(target)
         } else {
-            val key = if (deltaSeconds < 0) RemoteKeys.MEDIA_REWIND else RemoteKeys.MEDIA_FAST_FORWARD
-            client.sendKey(key, KeyDirection.SHORT)
+            client.sendKey(seekKeyForCurrentApp(deltaSeconds >= 0), KeyDirection.SHORT)
+        }
+    }
+
+    private fun seekKeyForCurrentApp(forward: Boolean): Int {
+        val pkg = state.value.currentApp
+        // Media players (Spotify, VLC, Plex, Kodi) use MEDIA_FAST_FORWARD/REWIND;
+        // Video streaming apps (YouTube, Netflix, Prime, Hotstar, SonyLIV) scrub with DPAD_RIGHT/LEFT.
+        val usesMediaKeys = pkg.contains("spotify") ||
+            pkg.contains("vlc") ||
+            pkg.contains("plex") ||
+            pkg.contains("kodi")
+        return when {
+            usesMediaKeys && forward -> RemoteKeys.MEDIA_FAST_FORWARD
+            usesMediaKeys && !forward -> RemoteKeys.MEDIA_REWIND
+            forward -> RemoteKeys.DPAD_RIGHT
+            else -> RemoteKeys.DPAD_LEFT
+        }
+    }
+
+    /** Continuous accelerated scrubbing while holding Rewind / Fast-Forward in long movies. */
+    fun startMediaHoldSeek(forward: Boolean) {
+        scrubJob?.cancel()
+        val sign = if (forward) 1.0 else -1.0
+        val cast = _castMedia.value
+        val useCastSeek = cast.isCasting && cast.transportId.isNotEmpty() && cast.mediaSessionId > 0 && cast.duration > 0
+        val key = seekKeyForCurrentApp(forward)
+
+        scrubJob = viewModelScope.launch(Dispatchers.IO) {
+            val startMs = System.currentTimeMillis()
+            var targetTime = cast.currentTime
+            while (isActive) {
+                val heldMs = System.currentTimeMillis() - startMs
+                if (useCastSeek) {
+                    val step = when {
+                        heldMs > 3000L -> 60.0
+                        heldMs > 1500L -> 30.0
+                        else -> 15.0
+                    }
+                    targetTime = (targetTime + sign * step).coerceIn(0.0, cast.duration)
+                    castClient.sendMediaCommand(state.value.host, cast.transportId, cast.mediaSessionId, "SEEK", targetTime)
+                    _castMedia.value = _castMedia.value.copy(currentTime = targetTime)
+                    delay(320L)
+                } else {
+                    // Send clean repeated SHORT presses (no conflicting START_LONG + SHORT).
+                    // Accelerates as you keep holding for fast scrubbing through long movies.
+                    client.sendKey(key, KeyDirection.SHORT)
+                    val intervalMs = when {
+                        heldMs > 3500L -> 120L
+                        heldMs > 1500L -> 180L
+                        else -> 260L
+                    }
+                    delay(intervalMs)
+                }
+            }
+        }
+    }
+
+    fun stopMediaHoldSeek(forward: Boolean) {
+        val wasRunning = scrubJob != null
+        scrubJob?.cancel()
+        scrubJob = null
+        if (!wasRunning) return
+        val cast = _castMedia.value
+        val useCastSeek = cast.isCasting && cast.transportId.isNotEmpty() && cast.mediaSessionId > 0 && cast.duration > 0
+        if (useCastSeek) {
+            refreshMediaNow()
         }
     }
 
@@ -420,6 +496,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         voiceHoldWanted = false
         mediaPollJob?.cancel()
+        scrubJob?.cancel()
         voiceStreamer.stop()
         discovery.stop()
         client.close()

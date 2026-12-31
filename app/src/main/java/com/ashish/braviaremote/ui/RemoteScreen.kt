@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -98,6 +99,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -143,6 +147,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
     val voiceRate by vm.voiceSampleRate.collectAsState()
     val sonyPsk by vm.sonyPsk.collectAsState()
     val tvMac by vm.tvMac.collectAsState()
+    val accentTheme by vm.accentTheme.collectAsState()
 
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -302,6 +307,8 @@ fun RemoteScreen(vm: RemoteViewModel) {
                             onPlayPause = { buzz(); vm.mediaPlayPause() },
                             onStop = { buzz(); vm.mediaStop() },
                             onSeekRel = { secs -> buzz(); vm.mediaSeekRelative(secs) },
+                            onSeekHoldStart = { fwd -> buzz(long = true); vm.startMediaHoldSeek(fwd) },
+                            onSeekHoldEnd = { fwd -> vm.stopMediaHoldSeek(fwd) },
                             onSeekTo = { secs -> vm.mediaSeekTo(secs) },
                             onPrev = { pressKey(RemoteKeys.MEDIA_PREVIOUS) },
                             onNext = { pressKey(RemoteKeys.MEDIA_NEXT) },
@@ -323,10 +330,13 @@ fun RemoteScreen(vm: RemoteViewModel) {
             }
         }
 
-        // Sleek floating bottom navigation pill
+        // Sleek floating bottom navigation bar with globally reachable Back button
         if (state.paired) {
             BottomNavBar(
                 current = tab,
+                onBackShort = { pressKey(RemoteKeys.BACK, KeyDirection.SHORT) },
+                onBackLongStart = { pressKey(RemoteKeys.BACK, KeyDirection.START_LONG) },
+                onBackLongEnd = { pressKey(RemoteKeys.BACK, KeyDirection.END_LONG) },
                 onSelect = {
                     buzz()
                     tab = it
@@ -534,6 +544,41 @@ fun RemoteScreen(vm: RemoteViewModel) {
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Text("Theme Color", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BraviaColors.Muted)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        AccentTheme.entries.forEach { theme ->
+                            val selected = theme == accentTheme
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(theme.color)
+                                    .border(
+                                        width = if (selected) 2.5.dp else 1.dp,
+                                        color = if (selected) Color.White else Color(0x33FFFFFF),
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        buzz()
+                                        vm.setAccentTheme(theme)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = theme.label,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = BraviaColors.Border)
                     OutlinedTextField(
                         value = ipInput,
                         onValueChange = { ipInput = it },
@@ -987,6 +1032,8 @@ private fun MediaTabContent(
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
     onSeekRel: (Double) -> Unit,
+    onSeekHoldStart: (Boolean) -> Unit,
+    onSeekHoldEnd: (Boolean) -> Unit,
     onSeekTo: (Double) -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
@@ -1141,7 +1188,13 @@ private fun MediaTabContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TransportCircle(Icons.Rounded.SkipPrevious, 46.dp, onClick = onPrev)
-                TransportCircle(Icons.Rounded.Replay10, 48.dp) { onSeekRel(-10.0) }
+                TransportCircle(
+                    icon = Icons.Rounded.Replay10,
+                    size = 48.dp,
+                    onClick = { onSeekRel(-10.0) },
+                    onLongStart = { onSeekHoldStart(false) },
+                    onLongEnd = { onSeekHoldEnd(false) },
+                )
                 Box(
                     modifier = Modifier
                         .size(72.dp)
@@ -1157,7 +1210,13 @@ private fun MediaTabContent(
                         modifier = Modifier.size(36.dp)
                     )
                 }
-                TransportCircle(Icons.Rounded.Forward10, 48.dp) { onSeekRel(10.0) }
+                TransportCircle(
+                    icon = Icons.Rounded.Forward10,
+                    size = 48.dp,
+                    onClick = { onSeekRel(10.0) },
+                    onLongStart = { onSeekHoldStart(true) },
+                    onLongEnd = { onSeekHoldEnd(true) },
+                )
                 TransportCircle(Icons.Rounded.SkipNext, 46.dp, onClick = onNext)
             }
         }
@@ -1399,43 +1458,92 @@ private fun AppsTabContent(
 }
 
 @Composable
-private fun BottomNavBar(current: RemoteTab, onSelect: (RemoteTab) -> Unit) {
+private fun BottomNavBar(
+    current: RemoteTab,
+    onBackShort: () -> Unit,
+    onBackLongStart: () -> Unit,
+    onBackLongEnd: () -> Unit,
+    onSelect: (RemoteTab) -> Unit,
+) {
+    val latestShort by rememberUpdatedState(onBackShort)
+    val latestLongStart by rememberUpdatedState(onBackLongStart)
+    val latestLongEnd by rememberUpdatedState(onBackLongEnd)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 10.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(BraviaColors.Card)
-            .border(1.dp, BraviaColors.Border, RoundedCornerShape(24.dp))
-            .padding(6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(top = 10.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        RemoteTab.entries.forEach { tab ->
-            val selected = tab == current
-            val bg by animateColorAsState(if (selected) BraviaColors.Accent else Color.Transparent, label = "navBg")
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(bg)
-                    .clickable { onSelect(tab) },
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    tab.icon,
-                    contentDescription = tab.label,
-                    tint = if (selected) Color.White else BraviaColors.Muted,
-                    modifier = Modifier.size(19.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = tab.label,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) Color.White else BraviaColors.Muted
-                )
+        // Persistent thumb-reachable TV Back button across all tabs
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(BraviaColors.Card)
+                .border(1.dp, BraviaColors.Border, CircleShape)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        val upBeforeLong = withTimeoutOrNull(320L) { waitForUpOrCancellation() }
+                        if (upBeforeLong != null) {
+                            latestShort()
+                        } else {
+                            latestLongStart()
+                            waitForUpOrCancellation()
+                            latestLongEnd()
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "TV Back",
+                tint = BraviaColors.Text,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        // 3-tab navigation pill
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(24.dp))
+                .background(BraviaColors.Card)
+                .border(1.dp, BraviaColors.Border, RoundedCornerShape(24.dp))
+                .padding(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            RemoteTab.entries.forEach { tab ->
+                val selected = tab == current
+                val bg by animateColorAsState(if (selected) BraviaColors.Accent else Color.Transparent, label = "navBg")
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(19.dp))
+                        .background(bg)
+                        .clickable { onSelect(tab) },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        tab.icon,
+                        contentDescription = tab.label,
+                        tint = if (selected) Color.White else BraviaColors.Muted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = tab.label,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) Color.White else BraviaColors.Muted
+                    )
+                }
             }
         }
     }
@@ -1493,14 +1601,52 @@ private fun SmallToolButton(
 }
 
 @Composable
-private fun TransportCircle(icon: ImageVector, size: Dp, onClick: () -> Unit) {
+private fun TransportCircle(
+    icon: ImageVector,
+    size: Dp,
+    onLongStart: (() -> Unit)? = null,
+    onLongEnd: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    var pressed by remember { mutableStateOf(false) }
+    val bg by animateColorAsState(
+        if (pressed) BraviaColors.AccentSoft else Color(0x1EFFFFFF),
+        label = "transportBg"
+    )
+    val latestClick by rememberUpdatedState(onClick)
+    val latestLongStart by rememberUpdatedState(onLongStart)
+    val latestLongEnd by rememberUpdatedState(onLongEnd)
+
     Box(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(Color(0x1EFFFFFF))
-            .border(1.dp, BraviaColors.Border, CircleShape)
-            .clickable { onClick() },
+            .background(bg)
+            .border(1.dp, if (pressed) BraviaColors.Accent else BraviaColors.Border, CircleShape)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    val ls = latestLongStart
+                    val le = latestLongEnd
+                    if (ls == null || le == null) {
+                        val up = waitForUpOrCancellation()
+                        pressed = false
+                        if (up != null) latestClick()
+                    } else {
+                        val upBeforeLong = withTimeoutOrNull(260L) { waitForUpOrCancellation() }
+                        if (upBeforeLong != null) {
+                            pressed = false
+                            latestClick()
+                        } else {
+                            ls()
+                            waitForUpOrCancellation()
+                            pressed = false
+                            le()
+                        }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.5f))
@@ -1654,20 +1800,28 @@ private fun CircularDpad(onKey: (Int, Int) -> Unit) {
     ) {
         DpadDirButton(
             Modifier.align(Alignment.TopCenter).padding(top = 6.dp).size(86.dp, 58.dp),
-            Icons.Rounded.KeyboardArrowUp
-        ) { onKey(RemoteKeys.DPAD_UP, KeyDirection.SHORT) }
+            Icons.Rounded.KeyboardArrowUp,
+            onTap = { onKey(RemoteKeys.DPAD_UP, KeyDirection.SHORT) },
+            onHoldRepeat = { onKey(RemoteKeys.DPAD_UP, KeyDirection.SHORT) },
+        )
         DpadDirButton(
             Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).size(86.dp, 58.dp),
-            Icons.Rounded.KeyboardArrowDown
-        ) { onKey(RemoteKeys.DPAD_DOWN, KeyDirection.SHORT) }
+            Icons.Rounded.KeyboardArrowDown,
+            onTap = { onKey(RemoteKeys.DPAD_DOWN, KeyDirection.SHORT) },
+            onHoldRepeat = { onKey(RemoteKeys.DPAD_DOWN, KeyDirection.SHORT) },
+        )
         DpadDirButton(
             Modifier.align(Alignment.CenterStart).padding(start = 6.dp).size(58.dp, 86.dp),
-            Icons.AutoMirrored.Rounded.KeyboardArrowLeft
-        ) { onKey(RemoteKeys.DPAD_LEFT, KeyDirection.SHORT) }
+            Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+            onTap = { onKey(RemoteKeys.DPAD_LEFT, KeyDirection.SHORT) },
+            onHoldRepeat = { onKey(RemoteKeys.DPAD_LEFT, KeyDirection.SHORT) },
+        )
         DpadDirButton(
             Modifier.align(Alignment.CenterEnd).padding(end = 6.dp).size(58.dp, 86.dp),
-            Icons.AutoMirrored.Rounded.KeyboardArrowRight
-        ) { onKey(RemoteKeys.DPAD_RIGHT, KeyDirection.SHORT) }
+            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            onTap = { onKey(RemoteKeys.DPAD_RIGHT, KeyDirection.SHORT) },
+            onHoldRepeat = { onKey(RemoteKeys.DPAD_RIGHT, KeyDirection.SHORT) },
+        )
 
         Box(
             modifier = Modifier
@@ -1685,11 +1839,53 @@ private fun CircularDpad(onKey: (Int, Int) -> Unit) {
 }
 
 @Composable
-private fun DpadDirButton(modifier: Modifier, icon: ImageVector, onClick: () -> Unit) {
+private fun DpadDirButton(
+    modifier: Modifier,
+    icon: ImageVector,
+    onTap: () -> Unit,
+    onHoldRepeat: () -> Unit,
+) {
+    var pressed by remember { mutableStateOf(false) }
+    val bg by animateColorAsState(
+        if (pressed) BraviaColors.AccentSoft else Color.Transparent,
+        label = "dpadBg"
+    )
+    val latestTap by rememberUpdatedState(onTap)
+    val latestRepeat by rememberUpdatedState(onHoldRepeat)
+    val repeatScope = rememberCoroutineScope()
+
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
-            .clickable { onClick() },
+            .background(bg)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    val upBeforeLong = withTimeoutOrNull(260L) { waitForUpOrCancellation() }
+                    if (upBeforeLong != null) {
+                        pressed = false
+                        latestTap()
+                    } else {
+                        val startMs = System.currentTimeMillis()
+                        val job = repeatScope.launch {
+                            while (true) {
+                                latestRepeat()
+                                val held = System.currentTimeMillis() - startMs
+                                val waitMs = when {
+                                    held > 3000L -> 110L
+                                    held > 1400L -> 160L
+                                    else -> 240L
+                                }
+                                delay(waitMs)
+                            }
+                        }
+                        waitForUpOrCancellation()
+                        job.cancel()
+                        pressed = false
+                    }
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = null, tint = Color(0xFFDCE5F5), modifier = Modifier.size(30.dp))
